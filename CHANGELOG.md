@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+* Added `tasktiger.capacity`, a cross-Redis capacity pool that enforces one global per-inspection-line quota across multiple independent TaskTiger backend Redis instances. Quota state lives in a separate coordinator Redis; task execution, unique semantics and retries are unchanged. Slots are held across queued/scheduled/active/retry states and released on terminal completion, with a `CapacityWorker` hook and a reconciler that reclaims crashed registrations and removed-backend slots so quota can never leak permanently. Includes an operator CLI (`python -m tasktiger.capacity.cli`).
+
 ## Version 0.27.0
 
 * Added no-op stats hooks around scheduled-task promotion and expired-task recovery for custom instrumentation, without changing task runtime statistics.

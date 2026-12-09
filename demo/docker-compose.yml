@@ -1,0 +1,44 @@
+# Container layout for the cross-Redis capacity pool demo.
+#
+# Three independent Redis instances:
+#   coordinator  - only holds global quota bookkeeping
+#   backend-a    - TaskTiger tasks for backend redis-a
+#   backend-b    - TaskTiger tasks for backend redis-b
+#
+# Two kinds of application containers:
+#   registrar    - accepts material batches, owns no workers
+#   worker-a/b   - run the capacity-aware TaskTiger worker on one backend
+services:
+  coordinator:
+    image: redis:7.0
+  backend-a:
+    image: redis:7.0
+  backend-b:
+    image: redis:7.0
+
+  registrar:
+    build: ..
+    command: python demo/registration_service.py line-a BATCH-DEMO
+    environment:
+      CAPACITY_COORDINATOR_URL: redis://coordinator:6379/0
+      BACKEND_A_URL: redis://backend-a:6379/0
+      BACKEND_B_URL: redis://backend-b:6379/0
+    depends_on: [coordinator, backend-a, backend-b]
+
+  worker-a:
+    build: ..
+    command: python demo/worker_service.py redis-a
+    environment:
+      CAPACITY_COORDINATOR_URL: redis://coordinator:6379/0
+      BACKEND_A_URL: redis://backend-a:6379/0
+      BACKEND_B_URL: redis://backend-b:6379/0
+    depends_on: [coordinator, backend-a]
+
+  worker-b:
+    build: ..
+    command: python demo/worker_service.py redis-b
+    environment:
+      CAPACITY_COORDINATOR_URL: redis://coordinator:6379/0
+      BACKEND_A_URL: redis://backend-a:6379/0
+      BACKEND_B_URL: redis://backend-b:6379/0
+    depends_on: [coordinator, backend-b]

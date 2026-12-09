@@ -793,6 +793,117 @@ this up as a periodic task as follows:
       )
 
 
+Cross-Redis capacity pools
+--------------------------
+
+The built-in ``max_queue_size`` is evaluated against one Redis instance:
+once tasks are spread across multiple independent TaskTiger backends, each
+backend would enforce its own independent limit. The
+``tasktiger.capacity`` package enforces *one global quota per inspection
+line* across any number of independent backend Redis instances.
+
+All quota state lives in a separate **coordinator** Redis; the backends keep
+storing and executing tasks with the unmodified TaskTiger machinery, so
+existing tasks, unique semantics, retries and worker behavior are preserved.
+
+A slot is occupied from registration through the ``queued``,
+``scheduled`` (delayed), ``active`` (running) and automatic-retry states and
+is only released once the task completes or is terminated without further
+retry. Operators can add and remove backends at runtime; a reconciler
+guarantees no slot is stranded permanently after a backend is removed or a
+registrar crashes.
+
+Set up the pool and the backends:
+
+.. code:: python
+
+  import redis
+  from tasktiger import TaskTiger
+  from tasktiger.capacity import CapacityPool
+
+  coordinator = redis.Redis(host="coord", decode_responses=True)
+  pool = CapacityPool(coordinator)
+
+  # Each backend is an independent Redis with its own TaskTiger workers.
+  pool.backends.register(
+      "redis-a", "redis://redis-a:6379/0", queue="inspection"
+  )
+  pool.backends.register(
+      "redis-b", "redis://redis-b:6379/0", queue="inspection"
+  )
+
+  # One shared quota for the whole inspection line, not one per backend.
+  pool.set_quota("line-a", 40)
+
+  tigers = {
+      "redis-a": TaskTiger(redis.Redis.from_url("redis://redis-a:6379/0",
+                                                decode_responses=True)),
+      "redis-b": TaskTiger(redis.Redis.from_url("redis://redis-b:6379/0",
+                                                decode_responses=True)),
+  }
+
+Register a material batch. The response tells the front desk whether the
+batch was accepted:
+
+.. code:: python
+
+  result = pool.register(
+      "line-a",
+      inspection_task,
+      kwargs={"batch_id": "BATCH-0001"},
+      unique=True,
+      tiger_by_backend=tigers,
+  )
+  result.status     # "accepted", "duplicate" or "rejected"
+  result.accepted   # bool the registrar can branch on
+  result.backend_id  # which backend stores the task
+  result.remaining   # free slots left on the line
+
+Re-registering the same unique batch while it is still in flight returns
+``duplicate`` and does not consume another slot, following TaskTiger's
+existing unique semantics. Lowering the quota never interrupts accepted
+materials: they keep executing as planned, while new registrations are
+rejected until slots are released.
+
+Inspect the line at any time:
+
+.. code:: python
+
+  pool.capacity("line-a")
+  # CapacityStatus(quota=40, used=12, remaining=28, configured=True)
+
+Run the capacity-aware worker on each backend so slots are released as soon
+as tasks reach a terminal state:
+
+.. code:: python
+
+  from tasktiger.capacity import CapacityWorker
+
+  CapacityWorker(tiger, pool).run()
+
+Workers that are not upgraded keep working unchanged; run a reconciler (as a
+sidecar or cron job) to reclaim their slots instead:
+
+.. code:: python
+
+  from tasktiger.capacity import Reconciler
+
+  Reconciler(pool).reconcile()
+
+Backends are managed without downtime. Draining stops new registrations
+while existing tasks continue; removing a backend marks it ``gone`` and the
+reconciler reclaims its slots (immediately for finished tasks, after a
+configurable grace period for in-flight ones):
+
+.. code:: python
+
+  pool.backends.deactivate("redis-b")  # no new registrations
+  pool.backends.activate("redis-b")    # accept them again
+  pool.backends.remove("redis-b")      # take it out of rotation
+
+An operator CLI is available via ``python -m tasktiger.capacity.cli``.
+
+
 Running The Test Suite
 ----------------------
 
