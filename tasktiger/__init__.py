@@ -3,6 +3,7 @@ from .exceptions import (
     QueueFullException,
     RetryException,
     StopRetry,
+    TaskDecodeError,
     TaskImportError,
     TaskNotFound,
 )
@@ -23,6 +24,7 @@ __all__ = [
     "StopRetry",
     "TaskImportError",
     "TaskNotFound",
+    "TaskDecodeError",
     "QueueFullException",
     # Retry methods
     "fixed",

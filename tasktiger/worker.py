@@ -4,7 +4,9 @@ import json
 import os
 import random
 import signal
+import socket
 import time
+import traceback
 import uuid
 from collections import OrderedDict
 from typing import (
@@ -34,12 +36,14 @@ from ._internal import (
     gen_unique_id,
     import_attribute,
     queue_matches,
+    serialize_func_name,
     serialize_retry_method,
 )
-from .exceptions import StopRetry, TaskImportError, TaskNotFound
+from .exceptions import StopRetry, TaskDecodeError, TaskImportError, TaskNotFound
 from .executor import Executor, ForkExecutor
 from .redis_semaphore import Semaphore
 from .runner import get_runner_class
+from .serialization import deserialize_task, encode_for_json
 from .stats import StatsThread
 from .task import Task
 from .timeouts import JobTimeoutException
@@ -313,7 +317,25 @@ class Worker:
             self._did_work = True
             try:
                 task = Task.from_id(self.tiger, queue, ACTIVE, task_id)
-                if task.should_retry_on(JobTimeoutException, logger=self.log):
+                if "func" not in task.data:
+                    # Task.from_id only returns an ID-only task when the
+                    # payload couldn't be decoded. Record a recognizable
+                    # task-level failure and move it to the error queue so
+                    # recovery can continue with the remaining tasks.
+                    self.log.error(
+                        "could not decode expired task",
+                        queue=queue,
+                        task_id=task_id,
+                    )
+                    self._handle_task_decode_error(
+                        task,
+                        now,
+                        self.log,
+                        traceback_text=(
+                            "TaskDecodeError: undecodable expired task payload\n"
+                        ),
+                    )
+                elif task.should_retry_on(JobTimeoutException, logger=self.log):
                     self.log.info("queueing expired task", queue=queue, task_id=task_id)
 
                     # Task is idempotent and can be requeued. If the task
@@ -477,7 +499,31 @@ class Worker:
         tasks = []
         for task_id, serialized_task in zip(task_ids, serialized_tasks):
             if serialized_task:
-                task_data = json.loads(serialized_task)
+                try:
+                    task_data = deserialize_task(serialized_task)
+                except TaskDecodeError:
+                    # The stored payload is corrupted or truncated (e.g.
+                    # invalid JSON or undecodable binary data). Treat this as
+                    # a task-level failure: record the failure, move the task
+                    # out of the active queue and keep processing the remaining
+                    # (valid) tasks in this batch. Counting it as processed is
+                    # important -- otherwise the queue would look empty to the
+                    # worker loop even though sibling tasks still need to run.
+                    log.error(
+                        "could not decode task data",
+                        task_id=task_id,
+                        exc_info=True,
+                    )
+                    corrupt_task = Task(
+                        self.tiger,
+                        queue=queue,
+                        _data={"id": task_id},
+                        _state=ACTIVE,
+                        _ts=now,
+                    )
+                    self._handle_task_decode_error(corrupt_task, now, log)
+                    processed_count += 1
+                    continue
             else:
                 # In the rare case where we don't find the task which is
                 # queued (see ReliabilityTestCase.test_task_disappears),
@@ -525,6 +571,45 @@ class Worker:
                 self._finish_task_processing(queue, task, success, now)
 
         return processed_count
+
+    def _handle_task_decode_error(
+        self,
+        task: Task,
+        now: float,
+        log: BoundLogger,
+        traceback_text: Optional[str] = None,
+    ) -> None:
+        """
+        Records a recognizable task-level failure for a task whose stored
+        payload can't be decoded (e.g. corrupt/truncated JSON or binary data)
+        and moves the task from the ACTIVE queue into the ERROR queue.
+
+        The failure is stored like any other failed execution so it shows up
+        in the task's execution history, but it is never retried automatically
+        since re-reading the same corrupt payload would fail again. Other
+        tasks in the queue are processed normally afterwards.
+        """
+        execution = {
+            "time_started": now,
+            "time_failed": time.time(),
+            "exception_name": serialize_func_name(TaskDecodeError),
+            "success": False,
+            "host": socket.gethostname(),
+        }
+        if self.store_tracebacks:
+            execution["traceback"] = (
+                traceback_text
+                or traceback.format_exc()
+                or "TaskDecodeError: undecodable task payload\n"
+            )
+
+        self.store_task_execution([task], execution)
+        task._move(from_state=ACTIVE, to_state=ERROR, when=now)
+        log.error(
+            "moved undecodable task to error queue",
+            task_id=task.id,
+            exception_name=execution["exception_name"],
+        )
 
     def _process_from_queue(self, queue: str) -> Tuple[List[str], int]:
         """
@@ -810,8 +895,8 @@ class Worker:
 
                 log_context.update(
                     {
-                        "task_args": task.args,
-                        "task_kwargs": task.kwargs,
+                        "task_args": encode_for_json(task.args),
+                        "task_kwargs": encode_for_json(task.kwargs),
                         "time_failed": execution.get("time_failed"),
                         "traceback": execution.get("traceback"),
                         "exception_name": execution.get("exception_name"),

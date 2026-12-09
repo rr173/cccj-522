@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+* Task `args` and `kwargs` now accept arbitrary `bytes` values (including NUL and non-UTF-8 bytes) nested in lists, tuples and dicts. Bytes are encoded as tagged, versioned base64 inside the existing JSON payload and restored to identical objects before the task function is called; JSON-only tasks keep their exact previous serialization. Bytes participate in unique-task/lock identity hashing, so identical inputs still deduplicate while different byte sequences get distinct identities. Corrupt or truncated payloads (invalid JSON or undecodable binary data) now fail the individual task with a stored `TaskDecodeError` execution and move it to the error queue instead of crashing the worker, and subsequent valid tasks continue processing.
 * Added `tasktiger.capacity`, a cross-Redis capacity pool that enforces one global per-inspection-line quota across multiple independent TaskTiger backend Redis instances. Quota state lives in a separate coordinator Redis; task execution, unique semantics and retries are unchanged. Slots are held across queued/scheduled/active/retry states and released on terminal completion, with a `CapacityWorker` hook and a reconciler that reclaims crashed registrations and removed-backend slots so quota can never leak permanently. Includes an operator CLI (`python -m tasktiger.capacity.cli`).
 
 ## Version 0.27.0

@@ -62,3 +62,14 @@ class TaskNotFound(Exception):
     """
     The task was not found or does not exist in the given queue/state.
     """
+
+
+class TaskDecodeError(Exception):
+    """
+    Raised when a task payload stored in Redis can't be decoded, e.g. it is not
+    valid JSON or its binary (bytes) data is corrupted or truncated.
+
+    The worker treats this as a task-level failure: the offending task is moved
+    to the error queue (or removed) and processing continues with the remaining
+    tasks instead of crashing the whole worker.
+    """

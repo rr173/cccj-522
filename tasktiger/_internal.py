@@ -21,6 +21,7 @@ from typing import (
 )
 
 from .exceptions import TaskImportError
+from .serialization import encode_for_json
 from .types import SerializedRetryStrategy
 
 if TYPE_CHECKING:
@@ -82,12 +83,20 @@ def gen_unique_id(serialized_name: str, args: Any, kwargs: Any) -> str:
     """
     Generates and returns a hex-encoded 256-bit ID for the given task name and
     args. Used to generate IDs for unique tasks or for task locks.
+
+    The identity is derived from a binary-safe, deterministic serialization so
+    that ``bytes`` arguments (including NUL and non-UTF-8 bytes) participate in
+    the identity: identical inputs always produce the same ID and distinct
+    byte sequences always produce different IDs. For JSON-compatible inputs
+    the serialized representation is identical to the previous
+    ``json.dumps(..., sort_keys=True)`` output, preserving existing unique task
+    IDs.
     """
+    identity = encode_for_json(
+        {"func": serialized_name, "args": args, "kwargs": kwargs}
+    )
     return hashlib.sha256(
-        json.dumps(
-            {"func": serialized_name, "args": args, "kwargs": kwargs},
-            sort_keys=True,
-        ).encode("utf8")
+        json.dumps(identity, sort_keys=True).encode("utf8")
     ).hexdigest()
 
 

@@ -247,3 +247,39 @@ class MyErrorRunnerClass(DefaultRunner):
         assert execution["exception_name"] == "builtins:Exception"
         with redis.Redis(host=REDIS_HOST, db=TEST_DB, decode_responses=True) as conn:
             conn.set("task_id", task.id)
+
+
+@tiger.task()
+def file_bytes_task(filename, *args, **kwargs):
+    """Writes the exact args/kwargs it received to a file for byte comparison."""
+    with open(filename, "wb") as f:
+        import pickle
+
+        pickle.dump({"args": args, "kwargs": kwargs}, f)
+
+
+@tiger.task(unique=True)
+def unique_bytes_task(sample):
+    """Records every distinct (byte) input it gets executed with."""
+    import base64
+
+    with redis.Redis(host=REDIS_HOST, db=TEST_DB, decode_responses=True) as conn:
+        conn.rpush("unique_bytes_task", base64.b64encode(sample).decode("ascii"))
+
+
+@tiger.task(unique_key=("sample",))
+def unique_key_bytes_task(sample, other=None):
+    pass
+
+
+@tiger.task(queue="batch", batch=True)
+def batch_bytes_task(params):
+    import base64
+    import pickle
+
+    with redis.Redis(host=REDIS_HOST, db=TEST_DB, decode_responses=True) as conn:
+        for param in params:
+            conn.rpush(
+                "batch_bytes_task",
+                base64.b64encode(pickle.dumps(param)).decode("ascii"),
+            )

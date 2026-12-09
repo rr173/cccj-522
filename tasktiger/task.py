@@ -30,8 +30,14 @@ from ._internal import (
     serialize_func_name,
     serialize_retry_method,
 )
-from .exceptions import QueueFullException, TaskImportError, TaskNotFound
+from .exceptions import (
+    QueueFullException,
+    TaskDecodeError,
+    TaskImportError,
+    TaskNotFound,
+)
 from .runner import BaseRunner, get_runner_class
+from .serialization import deserialize_task, serialize_task
 from .types import RetryStrategy, SerializedRetryStrategy
 
 if TYPE_CHECKING:
@@ -387,7 +393,7 @@ class Task:
 
         # When using ALWAYS_EAGER, make sure we have serialized the task to
         # ensure there are no serialization errors.
-        serialized_task = json.dumps(self._data)
+        serialized_task = serialize_task(self._data)
 
         if max_queue_size:
             # This will fail adding a unique task that already is queued but
@@ -480,7 +486,14 @@ class Task:
             serialized_executions = []
 
         if serialized_data and score:
-            data = json.loads(serialized_data)
+            try:
+                data = deserialize_task(serialized_data)
+            except TaskDecodeError:
+                # The payload is corrupted (e.g. truncated binary data). Keep
+                # the task inspectable via its ID -- notably so failures
+                # recorded for undecodable tasks can still be examined -- but
+                # don't pretend to know its other fields.
+                data = {"id": task_id}
             executions = [json.loads(e) for e in serialized_executions if e]
             return Task(
                 tiger,
@@ -555,7 +568,11 @@ class Task:
                             continue
                         data = {"id": items[idx][0]}
                     else:
-                        data = json.loads(serialized_data)
+                        try:
+                            data = deserialize_task(serialized_data)
+                        except TaskDecodeError:
+                            # Keep corrupt tasks inspectable by their ID.
+                            data = {"id": items[idx][0]}
 
                     executions = [json.loads(e) for e in serialized_executions if e]
 
@@ -579,7 +596,11 @@ class Task:
                             continue
                         data = {"id": items[idx][0]}
                     else:
-                        data = json.loads(serialized_data)
+                        try:
+                            data = deserialize_task(serialized_data)
+                        except TaskDecodeError:
+                            # Keep corrupt tasks inspectable by their ID.
+                            data = {"id": items[idx][0]}
 
                     task = Task(tiger, queue=queue, _data=data, _state=state, _ts=ts)
                     tasks.append(task)

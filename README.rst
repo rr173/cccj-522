@@ -108,6 +108,16 @@ Features
 
 .. _tasktiger-admin: https://github.com/closeio/tasktiger-admin
 
+- Binary-safe task arguments
+
+  Task ``args`` and ``kwargs`` may contain arbitrary ``bytes`` values,
+  including NUL bytes and non-UTF-8 sequences, nested inside lists, tuples and
+  dictionaries. The values are encoded transparently when a task is queued and
+  restored to the exact same ``bytes`` objects when the worker calls the task
+  function. Tasks without ``bytes`` keep their original JSON representation,
+  and ``bytes`` participate in the unique-task identity hash so that different
+  byte sequences are never treated as duplicates.
+
 
 Quick start
 -----------

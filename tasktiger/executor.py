@@ -33,6 +33,7 @@ from ._internal import (
 from .exceptions import RetryException
 from .redis_semaphore import Semaphore
 from .runner import get_runner_class
+from .serialization import encode_for_json
 from .task import Task
 from .timeouts import JobTimeoutException
 
@@ -232,7 +233,10 @@ class ForkExecutor(Executor):
                     "processing",
                     func=serialized_task_func,
                     task_id=task.id,
-                    params={"args": task.args, "kwargs": task.kwargs},
+                    params={
+                        "args": encode_for_json(task.args),
+                        "kwargs": encode_for_json(task.kwargs),
+                    },
                 )
 
             # Attach a signal handler to SIGCHLD (sent when the child process
@@ -435,7 +439,10 @@ class SyncExecutor(Executor):
                 "processing",
                 func=serialized_task_func,
                 task_id=task.id,
-                params={"args": task.args, "kwargs": task.kwargs},
+                params={
+                    "args": encode_for_json(task.args),
+                    "kwargs": encode_for_json(task.kwargs),
+                },
             )
 
         # Run the tasks.
