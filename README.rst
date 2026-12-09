@@ -914,6 +914,86 @@ configurable grace period for in-flight ones):
 An operator CLI is available via ``python -m tasktiger.capacity.cli``.
 
 
+Migrating scheduled tasks to a new Redis
+----------------------------------------
+
+The ``tasktiger.migration`` package moves one-time scheduled tasks (the
+``scheduled`` state, e.g. reservations booked days ahead) per queue from an
+old Redis to a new Redis **online**: submitters, workers on both sides and
+customer service keep running during the switch.
+
+* Every pending reservation is installed on the new Redis with its exact
+  confirmed execution time and executes there exactly once -- also after the
+  old Redis is gone. A reservation that expires mid-migration may be claimed
+  by either side, but still exactly once; work already started finishes on
+  the original worker.
+* Customer service keeps using the *original* task id. The
+  ``ReservationRouter`` finds the reservation on whichever side currently
+  holds it and applies reschedule/cancel with TaskTiger's native atomic
+  operations. Results are distinguishable business results:
+  ``rescheduled`` / ``cancelled`` / ``already_claimed`` (a worker already
+  has the task) / ``not_found``.
+* If the new Redis already contains a *different* task with the same id in
+  the same queue (e.g. another business sharing the database), the migrated
+  reservation is installed under a remapped id and both reservations keep
+  their own payload and execution time; operating on one via the original id
+  never touches the other. If the existing entry is the *same* logical task
+  (identical func/args/kwargs, e.g. a unique task submitted to both sides
+  during the cutover), the migration merges into it so the reservation still
+  executes exactly once.
+
+.. code:: python
+
+  from tasktiger import TaskTiger
+  from tasktiger.migration import QueueMigrator, ReservationRouter
+
+  old_tiger = TaskTiger(connection=old_redis)
+  new_tiger = TaskTiger(connection=new_redis)
+
+  migrator = QueueMigrator(old_tiger, new_tiger)
+  # Drain one queue; follow=stragglers until the old side stays empty
+  # (submitters are being reconfigured to the new Redis meanwhile).
+  migrator.migrate_queue("inventory_release", follow=True)
+  # Seal the queue once submitters are fully reconfigured.
+  migrator.finalize_queue("inventory_release")
+
+  # Customer service keeps using the original task id.
+  router = ReservationRouter(old_tiger, new_tiger)
+  router.reschedule("inventory_release", task_id, new_when)
+  router.cancel("inventory_release", task_id)
+
+  # Decommission report: once every queue is sealed and drained, the old
+  # Redis can be shut down immediately -- there is no need to wait for the
+  # latest reservation's scheduled time.
+  migrator.status()["old_redis_decommissionable"]
+
+The migration is crash-safe: each task is migrated with atomic prepare /
+commit / activate steps journaled on both sides, and
+``reconcile_pending()`` (also run automatically by ``migrate_queue`` and
+``finalize_queue``) finishes or rolls back interrupted migrations. Tasks in
+the ``queued``/``active`` states are intentionally left to the old workers;
+the status report tracks them so the old Redis is only powered off once
+everything has drained.
+
+The recommended cutover order per queue is:
+
+1. Point customer service at the ``ReservationRouter`` (it talks to both
+   Redis instances, so it works before, during and after the migration).
+2. Run ``migrate`` with ``--follow`` while submitters are reconfigured to
+   the new Redis; stragglers still landing on the old side are drained
+   continuously.
+3. ``finalize`` the queue once the old side stays empty.
+4. Keep old workers running until ``status`` shows the queue's
+   ``queued``/``active`` states drained, then stop them.
+5. When ``old_redis_decommissionable`` is true, shut down the old Redis --
+   every pending reservation already lives on the new Redis. Customer
+   service can then drop the old connection (``old_required=False``).
+
+An operator CLI is available via ``python -m tasktiger.migration.cli``
+(``migrate``, ``finalize``, ``status``, ``get``, ``reschedule``, ``cancel``),
+and ``demo/migration_e2e.py`` drives the full scenario end to end.
+
+
 Running The Test Suite
 ----------------------
 

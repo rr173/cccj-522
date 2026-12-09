@@ -38,7 +38,7 @@ setup(
         "Programming Language :: Python :: 3.13",
         "Programming Language :: Python :: 3.14",
     ],
-    packages=["tasktiger", "tasktiger.capacity"],
+    packages=["tasktiger", "tasktiger.capacity", "tasktiger.migration"],
     package_data={"tasktiger": ["lua/*.lua"]},
     entry_points={"console_scripts": ["tasktiger = tasktiger:run_worker"]},
 )

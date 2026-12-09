@@ -73,3 +73,27 @@ separate processes and asserts every required behavior:
 ```bash
 python demo/e2e_demo.py
 ```
+
+# Online migration of scheduled tasks to a new Redis
+
+`migration_e2e.py` demonstrates moving one-time scheduled reservations per
+queue from an old Redis to a new Redis while submitters, workers on both
+sides and customer service keep running:
+
+1. every uncancelled reservation executes exactly once, never before its
+   confirmed time — also after the old Redis is decommissioned;
+2. reservations expiring mid-migration may be claimed by either side;
+3. customer service reschedules/cancels by the *original* task id via
+   `ReservationRouter` (an already-claimed reservation returns a
+   distinguishable `already_claimed` result);
+4. a foreign same-name queue with an identical task id on the new Redis is
+   left untouched — both reservations keep their own payload and time;
+5. once the queue is sealed and drained, the old Redis can be
+   decommissioned immediately, long before the latest reservation would
+   have expired.
+
+```bash
+OLD_REDIS_URL=redis://localhost:6379/13 \
+NEW_REDIS_URL=redis://localhost:6379/14 \
+    python demo/migration_e2e.py
+```
