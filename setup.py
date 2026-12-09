@@ -40,5 +40,10 @@ setup(
     ],
     packages=["tasktiger", "tasktiger.capacity", "tasktiger.migration"],
     package_data={"tasktiger": ["lua/*.lua"]},
-    entry_points={"console_scripts": ["tasktiger = tasktiger:run_worker"]},
+    entry_points={
+        "console_scripts": [
+            "tasktiger = tasktiger:run_worker",
+            "tasktiger-work-order = tasktiger.work_order:main",
+        ]
+    },
 )

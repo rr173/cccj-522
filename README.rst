@@ -803,6 +803,88 @@ this up as a periodic task as follows:
       )
 
 
+Whole work-order intake
+-----------------------
+
+An offline inspection station can accumulate one gzip-compressed JSON Lines
+manifest and submit the complete order after connectivity returns. Passing the
+compressed bytes as a single task argument would make the worker process the
+whole manifest as one call; submitting rows while decoding can already enqueue
+earlier records before a corrupt tail is detected.
+
+TaskTiger provides an atomic whole-order entry point:
+
+.. code:: python
+
+  import gzip
+
+  from tasktiger import TaskTiger
+
+  tiger = TaskTiger(redis_connection)
+
+  with open("WO-2026-0001.jsonl.gz", "rb") as gzip_stream:
+      result = tiger.accept_work_order(
+          order_id="WO-2026-0001",
+          func="inspection.tasks:record_reading",
+          queue="inspection",
+          stream=gzip_stream,
+      )
+
+  if result.status == "accepted":
+      print(result.order_id, result.task_count)
+  elif result.status == "duplicate":
+      # Exact retry: the original receipt and task count are returned.
+      print(result.order_id, result.task_count)
+  elif result.status == "conflict":
+      # The order id was already accepted for another manifest or destination.
+      ...
+  elif result.status == "stream_error":
+      # Bad gzip header, truncation, or CRC/size trailer failure.
+      print(result.error_kind, result.message)
+  elif result.status == "record_error":
+      # Invalid UTF-8, JSON, schema, or TaskTiger binary marker on a line.
+      print(result.line_number, result.message)
+
+The input must decompress to UTF-8 JSON Lines. Every line is a JSON object
+containing an ``args`` array and a ``kwargs`` object. The gzip stream is read
+through a buffered streaming reader and each line is validated before any task
+is written to Redis. A corrupt header, truncated stream, failed trailer
+checksum, or invalid record therefore produces zero executable tasks for that
+order. A failed attempt does not register the order id, so the same entry point
+(and order id, after the problem is corrected) can accept a later valid order.
+
+After all records validate, one Redis Lua script atomically installs every row
+as an ordinary TaskTiger task, adds the queue to the queue set, updates the
+queue zset and publishes the activity notification. Each line gets its own
+random task id; two identical records in one manifest are therefore two calls,
+even if the selected task function carries TaskTiger's per-task unique
+decorator. The work-order registry uses the TaskTiger ``REDIS_PREFIX``
+namespace and the identity ``(order_id, canonical function, queue, SHA-256 of
+the exact gzip bytes)``. An identical retransmission--including concurrent
+retransmissions and replays after the original tasks have finished--returns
+the original receipt with ``status="duplicate"`` and the original task count
+without enqueuing another row. Reusing an accepted order id for a different
+valid manifest, function, or queue returns ``status="conflict"``.
+
+The same entry point is available as ``tasktiger.work_order.accept_work_order``
+and through the CLI:
+
+.. code:: bash
+
+  tasktiger-work-order \
+      --redis-url redis://redis:6379/0 \
+      --prefix t \
+      --order-id WO-2026-0001 \
+      --func inspection.tasks:record_reading \
+      --queue inspection \
+      --gzip-file WO-2026-0001.jsonl.gz
+
+Use ``--gzip-file -`` to read the gzip manifest from standard input. The CLI
+prints the same structured result as JSON. The intake process does not spawn
+worker or decompressor child processes; the streaming parser keeps the
+4096-record / 64 KiB-class manifest budget comfortably below the 96 MiB
+resident-memory limit.
+
 Cross-Redis capacity pools
 --------------------------
 

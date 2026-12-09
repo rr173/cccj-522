@@ -21,6 +21,15 @@ def simple_task():
     pass
 
 
+@tiger.task(queue="work-order")
+def work_order_record_task(*args, **kwargs):
+    with redis.Redis(host=REDIS_HOST, db=TEST_DB, decode_responses=True) as conn:
+        conn.rpush(
+            "work_order_record_payloads",
+            json.dumps({"args": list(args), "kwargs": kwargs}, default=str),
+        )
+
+
 @tiger.task()
 def decorated_task(*args, **kwargs):
     pass

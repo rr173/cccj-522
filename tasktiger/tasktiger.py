@@ -3,6 +3,7 @@ import importlib
 import logging
 from collections import defaultdict
 from typing import (
+    TYPE_CHECKING,
     Any,
     Callable,
     Collection,
@@ -38,6 +39,9 @@ from .runner import BaseRunner
 from .task import Task
 from .types import RetryStrategy, ScheduleStrategy
 from .worker import LOCK_REDIS_KEY, Worker
+
+if TYPE_CHECKING:
+    from .work_order import WorkOrderResult
 
 __all__ = ["TaskTiger"]
 
@@ -475,6 +479,41 @@ class TaskTiger:
         task.delay(when=when, max_queue_size=max_queue_size)
 
         return task
+
+    def accept_work_order(
+        self,
+        order_id: str,
+        func: Union[Callable, str],
+        queue: str,
+        stream: Any,
+        *,
+        now: Optional[float] = None,
+        publish: Optional[bool] = None,
+    ) -> "WorkOrderResult":
+        """
+        Accept a complete gzip-compressed UTF-8 JSON Lines work order.
+
+        This is the TaskTiger-bound wrapper around
+        :func:`tasktiger.work_order.accept_work_order`. The manifest is fully
+        validated before its rows are atomically installed as normal queued
+        tasks.
+        """
+        from .work_order import _accept_work_order
+
+        return _accept_work_order(
+            self,
+            order_id,
+            func,
+            queue,
+            stream,
+            now=now,
+            publish=publish,
+        )
+
+    # Plural/operation aliases for callers with different API naming.
+    accept_work_orders = accept_work_order
+    submit_work_order = accept_work_order
+    ingest_work_order = accept_work_order
 
     def get_queue_sizes(self, queue: str) -> Dict[str, int]:
         """
